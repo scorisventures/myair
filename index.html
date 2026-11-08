@@ -717,7 +717,7 @@ body.phone[data-view="tasks"] header{display:none}
     </div>
     <div class="times">
       <label class="field"><span class="field-label">Reminder</span><select id="tk-remind"></select></label>
-      <label class="field"><span class="field-label">Sound</span><select id="tk-sound"><option value="0">No sound</option><option value="1">Chime</option><option value="2">Bell</option><option value="3">Alarm</option></select></label>
+      <label class="field"><span class="field-label">Sound</span><select id="tk-sound"><option value="0">No sound</option><option value="1">Chime</option><option value="2">Bell</option><option value="3">Beep</option><option value="4">Urgent</option><option value="5">Alarm</option></select></label>
     </div>
     <label class="check"><input type="checkbox" id="tk-soundrepeat"> Keep sounding until someone taps it</label>
     <div class="field"><span class="field-label">Colour</span><div class="swatches" id="tk-color"></div></div>
@@ -754,7 +754,7 @@ body.phone[data-view="tasks"] header{display:none}
     <section class="set-card" id="set-sounds">
       <h3>Reminder sounds</h3>
       <div class="field"><label class="field-label" for="snd-vol">Volume</label><input type="range" id="snd-vol" min="0" max="100" step="5"></div>
-      <div class="sheet-actions"><button class="btn" type="button" data-play="1">Play chime</button><button class="btn" type="button" data-play="2">Play bell</button><button class="btn" type="button" data-play="3">Play alarm</button></div>
+      <div class="sheet-actions"><button class="btn" type="button" data-play="1">Play chime</button><button class="btn" type="button" data-play="2">Play bell</button><button class="btn" type="button" data-play="3">Play beep</button><button class="btn" type="button" data-play="4">Play urgent</button><button class="btn" type="button" data-play="5">Play alarm</button></div>
       <label class="check"><input type="checkbox" id="snd-quiet"> Quiet hours (no sound)</label>
       <div class="times" id="snd-times">
         <label class="field"><span class="field-label">From</span><input type="time" id="snd-from" step="60"></label>
@@ -2125,9 +2125,9 @@ $("save-as-event").onclick = async () => {
 
 const COLOURS = ["Blue","Green","Orange","Red","Purple","Teal","Pink","Grey","Yellow"];
 const COLOUR_ORDER = [0, 1, 5, 8, 2, 3, 6, 4, 7];  // stored numbers, in the order the picker shows them
-const REMINDERS_TIMED = [[-1,"No reminder"],[0,"At the time"],[5,"5 minutes before"],[10,"10 minutes before"],[15,"15 minutes before"],
-  [30,"30 minutes before"],[60,"1 hour before"],[120,"2 hours before"],[1440,"1 day before"]];
-const REMINDERS_DAY = [[-1,"No reminder"],[0,"On the day at 9 am"],[1440,"The day before at 9 am"]];
+const REMINDERS_TIMED = [[0,"At the time"],[5,"5 minutes before"],[10,"10 minutes before"],[15,"15 minutes before"],
+  [30,"30 minutes before"],[60,"1 hour before"],[120,"2 hours before"],[1440,"1 day before"],[-1,"No reminder"]];
+const REMINDERS_DAY = [[0,"On the day at 9 am"],[1440,"The day before at 9 am"],[-1,"No reminder"]];
 const DOW = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"], HOUR_PX = 44;
 const cal = {view:"month", anchor:0, data:null, todo:null, showDone:false, scrolled:""};
 try { const v = localStorage.getItem("myair-calview"); if (["month","week","schedule"].includes(v)) cal.view = v; } catch(e){}
@@ -2448,14 +2448,16 @@ $("task-sheet").onclick = e => { if (e.target === $("task-sheet")) closeSheet("t
 // ------------------------------------------------------------ messages card and reminder sounds (wall panel only)
 // The board lists reminders that have come due (state.tasks.messages, newest
 // first). A new one wakes the screen, rings the card and plays its sound: once,
-// or every minute up to 5 times if it's set to keep sounding, until someone taps
-// the card. Sounds are made here (Web Audio), no sound files.
+// or, if it's set to keep sounding, every minute for 5 plays and then every
+// 5 minutes for an hour (12 more), until someone taps the card. Sounds are made
+// here (Web Audio), no sound files.
 
 let sndCfg = {vol: 80, quiet: false, from: 22 * 60, to: 7 * 60};
 try { Object.assign(sndCfg, JSON.parse(localStorage.getItem("myair-sound")) || {}); } catch(e){}
 let sounded = new Set();  // reminders already announced on this tablet (survives a reload)
 try { sounded = new Set(JSON.parse(localStorage.getItem("myair-sounded")) || []); } catch(e){}
 const ring = {key: "", sound: 0, count: 0, last: 0, repeat: false};
+const RING_FAST = 5, RING_SLOW = 12;  // keep sounding: 5 plays a minute apart, then 12 five minutes apart
 let alerting = false, audio = null, msgHtmlShown = "";
 const msgKey = m => `${m.id}:${m.date}:${m.at}`;
 function saveSounded(){ try { localStorage.setItem("myair-sounded", JSON.stringify([...sounded].slice(-60))); } catch(e){} }
@@ -2470,7 +2472,8 @@ function audioReady(){
   try { audio = audio || new AC(); if (audio.state === "suspended") audio.resume(); } catch(e){ return null; }
   return audio;
 }
-// 1 chime, 2 bell, 3 alarm
+// 1 chime, 2 bell, 3 beep, 4 urgent (three rising whoops), 5 alarm (siren with fast pulses);
+// gentlest to most urgent.
 function playSound(n){
   const ac = audioReady();
   if (!ac || !n) return;
@@ -2486,7 +2489,29 @@ function playSound(n){
   };
   if (n === 1){ note(880, t0, 0.7, "sine", 0.5); note(659, t0 + 0.28, 1.1, "sine", 0.5); }
   else if (n === 2){ for (const [f, pk] of [[523, 0.45], [1046, 0.22], [1568, 0.1]]){ note(f, t0, 2.2, "triangle", pk); note(f, t0 + 1, 2.2, "triangle", pk * 0.7); } }
-  else for (let i = 0; i < 6; i++) note(i % 2 ? 784 : 988, t0 + i * 0.22, 0.16, "square", 0.22);
+  else if (n === 3){ for (let i = 0; i < 6; i++) note(i % 2 ? 784 : 988, t0 + i * 0.22, 0.16, "square", 0.22); }
+  else if (n === 4){
+    // Three whoops sliding 380 to 1250 Hz, each louder.
+    for (let i = 0; i < 3; i++){
+      const at = t0 + i * 0.95, len = 0.75, pk = (0.12 + i * 0.07) * vol + 0.0001, o = ac.createOscillator(), g = ac.createGain();
+      o.type = "sawtooth"; o.frequency.setValueAtTime(380, at); o.frequency.exponentialRampToValueAtTime(1250, at + len);
+      g.gain.setValueAtTime(0.0001, at); g.gain.exponentialRampToValueAtTime(pk, at + 0.03);
+      g.gain.setValueAtTime(pk, at + len - 0.05); g.gain.exponentialRampToValueAtTime(0.0001, at + len);
+      o.connect(g); g.connect(ac.destination); o.start(at); o.stop(at + len + 0.05);
+    }
+  }
+  else if (n === 5){
+    // Siren sweeping 650 to 1500 Hz four times, building to full volume, with fast high pulses on top.
+    const len = 4, o = ac.createOscillator(), g = ac.createGain();
+    o.type = "square"; o.frequency.setValueAtTime(650, t0);
+    for (let i = 0; i < 4; i++){ o.frequency.linearRampToValueAtTime(1500, t0 + i + 0.5); o.frequency.linearRampToValueAtTime(650, t0 + i + 1); }
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(0.1 * vol + 0.0001, t0 + 0.1);
+    g.gain.linearRampToValueAtTime(0.26 * vol + 0.0001, t0 + len - 0.3);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + len);
+    o.connect(g); g.connect(ac.destination); o.start(t0); o.stop(t0 + len + 0.05);
+    for (let i = 0; i < 16; i++) note(2093, t0 + 0.6 + i * 0.2, 0.08, "square", 0.05 + i * 0.008);
+  }
 }
 // Browsers only allow sound after the screen has been touched once.
 document.addEventListener("pointerdown", audioReady, {passive: true});
@@ -2505,7 +2530,8 @@ function checkReminders(list){
   if (ring.key && !list.some(m => msgKey(m) === ring.key)) ring.key = "";  // dismissed somewhere else
   if (!list.length) alerting = false;
   const now = Date.now();
-  if (ring.key && ring.sound && (ring.count === 0 || (ring.repeat && ring.count < 5 && now - ring.last >= 60000))){
+  const gap = ring.count < RING_FAST ? 60000 : 300000;
+  if (ring.key && ring.sound && (ring.count === 0 || (ring.repeat && ring.count < RING_FAST + RING_SLOW && now - ring.last >= gap))){
     ring.count++; ring.last = now;
     if (!quietNow()) playSound(ring.sound);
   }
@@ -3149,7 +3175,7 @@ $("nt-log").onclick = e => { if (e.target === $("nt-log")) closeSheet("nt-log");
 function renderNtSettings(){
   $("nt-alerts").checked = ntPrefs.alerts;
   $("nt-statusnote").checked = ntPrefs.statusNote;
-  const now = Date.now(), sounds = [[0, "No sound"], [1, "Chime"], [2, "Bell"], [3, "Alarm"]];
+  const now = Date.now(), sounds = [[0, "No sound"], [1, "Chime"], [2, "Bell"], [3, "Beep"], [4, "Urgent"], [5, "Alarm"]];
   $("nt-cam-prefs").innerHTML = NT_CAMS.map(c => {
     const until = ntPrefs.mute[c.key] || 0, muted = until > now;
     return `<div class="nt-pref"><b>${c.title}</b>
@@ -3434,7 +3460,7 @@ const demo = (() => {
   function saveTask(p){
     const t = {id: +p.id || 0, kind: p.kind, title: String(p.title || "").trim(), notes: String(p.notes || "").trim(), date: +p.date,
       start: p.start == null ? -1 : +p.start, end: p.end == null ? -1 : +p.end, repeat: +p.repeat || 0, every: +p.every || 0, until: +p.until || 0,
-      remind: p.remind == null ? -1 : +p.remind, color: +p.color || 0, sound: p.sound == null ? 1 : +p.sound, soundRepeat: !!p.soundRepeat,
+      remind: p.remind == null ? -1 : +p.remind, color: +p.color || 0, sound: p.sound == null ? 1 : +p.sound >= 0 && +p.sound <= 5 ? +p.sound : 1, soundRepeat: !!p.soundRepeat,
       doneUpTo: 0, ackUpTo: 0, snoozeDate: 0, snoozeUntil: 0, skip: []};
     if (t.kind !== "event" && t.kind !== "task") return no("Pick event or task.");
     if (!t.title) return no("Give it a title.");
