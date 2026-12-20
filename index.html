@@ -748,7 +748,7 @@ body.phone[data-view="tasks"] header{display:none}
     </section>
     <section class="set-card" id="set-remote" hidden>
       <h3>Phone access</h3>
-      <p class="muted">This phone reaches your aircon through the internet (via ntfy.sh), at home and away. While this page is open it updates about once a minute, and straight away after each change. If the internet at home is down, use the wall panel.</p>
+      <p class="muted">This phone reaches your aircon through the internet (via our relay), at home and away. While this page is open it updates about once a minute, and straight away after each change. If the internet at home is down, use the wall panel.</p>
       <dl class="kv" id="remote-about"></dl>
     </section>
     <section class="set-card" id="set-sounds">
@@ -830,7 +830,7 @@ body.phone[data-view="tasks"] header{display:none}
         <section class="set-card"><h3>Phone access settings</h3>
           <label class="check"><input type="checkbox" id="ll-enabled"> Phone access on</label>
           <label class="field"><span class="field-label">Phone page address</span><input type="text" id="ll-page" autocomplete="off" placeholder="https://yourname.github.io/myair/"></label>
-          <label class="field"><span class="field-label">ntfy server</span><input type="text" id="ll-server" autocomplete="off" placeholder="https://ntfy.sh"></label>
+          <label class="field"><span class="field-label">Relay server</span><input type="text" id="ll-server" autocomplete="off" placeholder="(our relay)"></label>
           <label class="field"><span class="field-label">Access token (paid ntfy plan only)</span><input type="password" id="ll-token" autocomplete="off" placeholder="Leave empty to keep as it is"></label>
           <label class="check" id="ll-token-clear-row" hidden><input type="checkbox" id="ll-token-clear"> Remove the saved token</label>
           <button class="btn primary" type="button" id="ll-save">Save</button>
@@ -898,7 +898,7 @@ let state = null, failures = 0;
 let askedN = 0, shownN = 0, staleUpTo = 0;
 const pending = {};   // key -> {v, until}: values the user just set, shown until the box confirms
 
-// ------------------------------------------------------------ phone copy: talking through ntfy.sh
+// ------------------------------------------------------------ phone copy: talking through the relay (ntfy-style)
 // Used when this page is the phone copy (window.MYAIR_REMOTE, built by embed_page.py).
 // The link from the wall panel's QR code carries the topic and key after the "#",
 // which browsers never send to a server. Message format: src/remote_link.h.
@@ -916,16 +916,20 @@ const remote = !window.MYAIR_REMOTE ? null : (() => {
   const h = new URLSearchParams(location.hash.slice(1));
   const load = k => { try { return JSON.parse(localStorage.getItem(k)); } catch(e){ return null; } };
   const store = (k, v) => { try { if (v) localStorage.setItem(k, JSON.stringify(v)); else localStorage.removeItem(k); } catch(e){} };
-  const NTFY = "https://ntfy.sh";
+  // The relay (our own mailbox on Cloudflare). ntfy.sh stopped accepting messages from web
+  // pages in Dec 2026, so links and phones that name ntfy.sh (or nothing) move over to it.
+  const NTFY = "https://myair-relay.scorisventures-cloudflare.workers.dev";
+  const fixServer = s => !s || s === "https://ntfy.sh" ? NTFY : s;
   let me = load("myair-remote"), joinWith = load("myair-join");
-  const ht = h.get("t"), hk = h.get("k"), hs = h.get("s") || NTFY;
+  if (me) me.s = fixServer(me.s);
+  if (joinWith) joinWith.s = fixServer(joinWith.s);
+  const ht = h.get("t"), hk = h.get("k"), hs = fixServer(h.get("s"));
   if (ht && hk){
     if (h.get("p")) me = {t: ht, s: hs, p: h.get("p"), k: hk};                      // this phone's own link
     else if (h.get("i")) joinWith = {t: ht, s: hs, i: h.get("i"), k: hk};          // a set-up link
     else if (!(me && me.p && me.t === ht)) joinWith = {t: ht, s: hs, i: "", k: hk}; // the old shared link
   }
-  if (me && !me.p){ if (!joinWith) joinWith = {t: me.t, s: me.s || NTFY, i: "", k: me.k}; me = null; }  // stored before 2026-11-06
-  if (me && !me.s) me.s = NTFY;
+  if (me && !me.p){ if (!joinWith) joinWith = {t: me.t, s: me.s, i: "", k: me.k}; me = null; }  // stored before 2026-11-06
   store("myair-remote", me); store("myair-join", joinWith);
   const cfg = {t: (joinWith || me || {}).t, s: (joinWith || me || {}).s || NTFY};
   const ready = !!(cfg.t && window.crypto && crypto.subtle);
@@ -988,6 +992,13 @@ const remote = !window.MYAIR_REMOTE ? null : (() => {
   const waiting = new Map(), parts = new Map();
   let es = null, opened = null, markOpen = null;
   const newOpened = () => { opened = new Promise(r => { markOpen = r; }); };
+  // The live stream only needs to be open around a command; closing it when idle keeps the
+  // relay's free "busy time" for the cases that matter (a page left open for hours costs nothing).
+  let idleTimer = 0;
+  function idleSoon(){
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => { if (es && !waiting.size){ es.close(); es = null; } else if (es) idleSoon(); }, 45000);
+  }
   function connect(){
     newOpened();
     es = new EventSource(`${cfg.s}/${cfg.t}-r/sse`);
@@ -1015,7 +1026,8 @@ const remote = !window.MYAIR_REMOTE ? null : (() => {
     if (gone) throw new Error(gone);
     if (!viaJoin) await join();
     if (!es) connect();
-    await Promise.race([opened, fail(10000, "Can't reach ntfy.sh. Check this phone's internet.")]);
+    idleSoon();
+    await Promise.race([opened, fail(10000, "Can't reach the relay. Check this phone's internet.")]);
     const i = [...crypto.getRandomValues(new Uint8Array(8))].map(x => x.toString(16).padStart(2,"0")).join("");
     const sender = viaJoin ? joinWith.i : me.p;
     const body = (sender ? sender + "." : "") + await seal(JSON.stringify({i, t: Math.floor(Date.now()/1000), m, p, ...more}), viaJoin ? joinKeyP : keyP);
@@ -1029,8 +1041,8 @@ const remote = !window.MYAIR_REMOTE ? null : (() => {
     catch(e){ r = {ok:false, status:0}; }
     if (!r.ok){
       const w = waiting.get(i); if (w) { clearTimeout(w.timer); waiting.delete(i); }
-      throw new Error(r.status === 429 ? "ntfy.sh's daily message limit is used up. Use the wall panel until tomorrow."
-        : r.status ? `ntfy.sh didn't accept the message (${r.status}).` : "Can't reach ntfy.sh. Check this phone's internet.");
+      throw new Error(r.status === 429 ? "Too many messages just now (daily message limit). Wait a minute, or use the wall panel."
+        : r.status ? `The relay didn't accept the message (${r.status}).` : "Can't reach the relay. Check this phone's internet.");
     }
     return reply.then(r => {
       if (r.s === 403 && !viaJoin){ let j = {}; try { j = JSON.parse(r.b); } catch(e){} if (j.gone) gone = j.error; }
@@ -1450,7 +1462,7 @@ function renderRemoteInfo(){
   const i = remoteInfo;
   if (!i) return;
   $("pa-status").textContent = !i.enabled ? "Off. Turn it on in the landlord settings below."
-    : i.connected ? `On and connected. ${i.sentToday} ${i.sentToday === 1 ? "reply" : "replies"} sent to phones today (the free ntfy.sh service allows 250 a day).`
+    : i.connected ? `On and connected. ${i.sentToday} ${i.sentToday === 1 ? "reply" : "replies"} sent to phones today (the relay allows up to 1,200 an hour).`
     : `On. ${i.status}.`;
   $("pa-qr-box").hidden = !i.link;
   if (i.link){
